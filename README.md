@@ -21,6 +21,9 @@ your source and releases here, then submit the module manifest to the public
 After the registry pull request is approved and merged, Linkora Marketplace
 will list the module as Community without requiring a Linkora Mobile code
 change. The Community warning remains visible to users.
+Add the optional `iconUrl` from `catalog-entry.example.json` to show your own
+square PNG, JPEG, or WebP logo in Marketplace and on the installed-module shelf.
+Host it at a stable HTTPS URL in your source repository.
 
 ## Quick start
 

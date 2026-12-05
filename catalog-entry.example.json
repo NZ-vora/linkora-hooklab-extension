@@ -3,6 +3,7 @@
   "name": "Sample Runtime Client Extension",
   "type": "extension",
   "publisher": "Your name",
+  "iconUrl": "https://raw.githubusercontent.com/YOUR_ACCOUNT/YOUR_REPOSITORY/main/app/src/main/res/drawable/linkora_icon.png",
   "trust": "unverified",
   "version": "0.1.0",
   "versionCode": 1,
