@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Release Linkora host signer SHA-256 pin.
+         Official Linkora Mobile v0.7.0 release signing certificate SHA-256 (from x1n-Q/linkora-android).
+         Verify against your target Linkora host APK with `apksigner verify -print-certs` before publishing. -->
+    <string name="linkora_host_signer_sha256" translatable="false">30938a07ba42ca042033a78ac75f1730a5463d780e3d9a9119a762fa540c222d</string>
+</resources>

@@ -1,52 +1,47 @@
-# Linkora Extension Starter
+# HookLab for Linkora
 
-A minimal Android starter for an independently installed Linkora extension. Extensions may add substantial features such as Minecraft management, clustering, monitoring, control panels, integrations, or custom services. They are not limited to a fixed category list.
+A community Linkora Contract v2 extension by **NZ-vora** that provides a **localhost HTTP capture proxy**, **standalone webhook sink (`/_hook/*`)**, **headers/JSON inspector**, and **API request replayer** in its own isolated Android APK.
 
-This sample demonstrates:
+## Features
 
-- discovery through `top.linkora.extension.v2.BIND` without a package allowlist;
-- extension execution in its own APK and Android UID;
-- opaque provided and required capabilities;
-- requesting a compatible runtime through the Linkora host broker without naming or bundling that runtime;
-- caller package and signing-certificate checks.
+- **Linkora Contract v2 Discovery (`top.linkora.extension.v2.BIND`):**
+  - Provider ID: `community.nzvora.hooklab`
+  - Android Package: `dev.nzvora.linkora.extension.hooklab`
+  - Provides: `http.inspect.capture.v1`, `webhook.replay.v1`
+  - Requires: `runtime.http.execute.v1`
+  - Explicit UI entry point: `dev.nzvora.linkora.extension.hooklab.OPEN`
+- **Local Capture Proxy (`ProxyCaptureService`):** User-started foreground service binding `127.0.0.1:8890` (configurable `8890`/`8891`/`8892`) forwarding traffic to the Linkora project's `localPort`, or capturing directly in **Webhook Sink** mode (`/_hook/*` -> `202 Accepted`).
+- **Inspector & Secret Masking:** Pretty-prints JSON bodies (64 KiB preview cap, 200-entry ring buffer), masks sensitive headers (`Authorization`, `Cookie`, `Stripe-Signature`, etc.) by default, and exports `cURL` commands.
+- **API Replay Workbench:** Edit method, path, headers JSON, and request body, then replay straight to `127.0.0.1:<localPort>`.
+- **Security Boundaries:**
+  - Caller UID, package, and host signing certificate checks via `LinkoraHostVerifier` on every AIDL transaction.
+  - Network security config blocks cleartext traffic to external hosts while permitting `127.0.0.1`/`localhost` loopback inspection.
 
-> [!WARNING]
-> Contract v2 is a preview. Linkora can discover this provider today, and runtime interaction has passed the isolated QA POC, but the production extension SDK is not frozen. Expect changes before publishing sensitive or long-lived features.
+## Build & Test
 
-## Marketplace listing
-
-This repository is a development starter, not the Marketplace catalog. Keep
-your source and releases here, then submit the module manifest to the public
-[Linkora Module Registry](https://github.com/x1n-Q/linkora-module-registry).
-After the registry pull request is approved and merged, Linkora Marketplace
-will list the module as Community without requiring a Linkora Mobile code
-change. The Community warning remains visible to users.
-Add the optional `iconUrl` from `catalog-entry.example.json` to show your own
-square PNG, JPEG, or WebP logo in Marketplace and on the installed-module shelf.
-Host it at a stable HTTPS URL in your source repository.
-
-## Quick start
-
-Requirements: JDK 17 and Android SDK 37.
+Requirements: JDK 17 and Android SDK 37 (`targetSdk = 36`, `minSdk = 26`).
 
 ```bash
-./gradlew :app:assembleDebug
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell monkey -p dev.example.linkora.extension.sample \
-  -c android.intent.category.LAUNCHER 1
+./gradlew :contract:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
 ```
 
-Open Linkora Marketplace, then check **Installed**. This sample provides `sample.runtime-client` and requires `sample.http.execute`, which the host can resolve to the runtime starter without either package knowing the other's package name.
+Install and launch on a connected device:
 
-Before distributing a fork, read [DEVELOPMENT.md](DEVELOPMENT.md) and change every `dev.example` or `community.sample` identity.
+```bash
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell monkey -p dev.nzvora.linkora.extension.hooklab -c android.intent.category.LAUNCHER 1
+```
 
-## Repository layout
+## Release Signing
 
-- `app/`: independently installed sample extension APK.
-- `contract/`: small preview Android transport contract vendored for reproducible builds.
-- `catalog-entry.example.json`: unpublished Marketplace listing template.
+Keep your keystore outside Git and provide signing variables at build time:
 
-Third-party UI remains inside the extension APK. Do not ask Linkora Core to load extension DEX, Compose, native libraries, or arbitrary web content into its process.
+```bash
+export HOOKLAB_RELEASE_KEYSTORE="/path/to/nzvora-hooklab-release.jks"
+export HOOKLAB_RELEASE_KEYSTORE_PASSWORD="..."
+export HOOKLAB_RELEASE_KEY_ALIAS="nzvora-hooklab"
+export HOOKLAB_RELEASE_KEY_PASSWORD="..."
+./gradlew :contract:testDebugUnitTest :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
+```
 
 Licensed under the [MIT License](LICENSE).
-

@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Linkora Sample Extension</string>
+    <string name="app_name">HookLab for Linkora</string>
     <!-- Comma-separated lowercase SHA-256 certificate digests. Required for release calls. -->
     <string name="linkora_host_signer_sha256" translatable="false"></string>
 </resources>
-

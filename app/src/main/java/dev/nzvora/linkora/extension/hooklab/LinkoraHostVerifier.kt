@@ -1,4 +1,4 @@
-package dev.example.linkora.extension.sample
+package dev.nzvora.linkora.extension.hooklab
 
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -35,14 +35,18 @@ object LinkoraHostVerifier {
     private fun signatures(manager: PackageManager, packageName: String): List<Signature> {
         val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             manager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
-        } else manager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        } else {
+            manager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES)
+        }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return info.signatures.orEmpty().toList()
         val signing = info.signingInfo ?: return emptyList()
-        return if (signing.hasMultipleSigners()) signing.apkContentsSigners.toList()
-        else signing.signingCertificateHistory.toList()
+        return if (signing.hasMultipleSigners()) {
+            signing.apkContentsSigners.toList()
+        } else {
+            signing.signingCertificateHistory.toList()
+        }
     }
 
     private fun Signature.sha256(): String = MessageDigest.getInstance("SHA-256")
         .digest(toByteArray()).joinToString("") { "%02x".format(it) }
 }
-

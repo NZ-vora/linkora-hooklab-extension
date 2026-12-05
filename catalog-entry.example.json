@@ -1,24 +1,32 @@
 {
-  "id": "community.sample.runtime-client",
-  "name": "Sample Runtime Client Extension",
+  "id": "community.nzvora.hooklab",
+  "name": "HookLab HTTP Inspector",
   "type": "extension",
-  "publisher": "Your name",
-  "iconUrl": "https://raw.githubusercontent.com/YOUR_ACCOUNT/YOUR_REPOSITORY/main/app/src/main/res/drawable/linkora_icon.png",
-  "trust": "unverified",
+  "packageName": "dev.nzvora.linkora.extension.hooklab",
+  "openAction": "dev.nzvora.linkora.extension.hooklab.OPEN",
+  "iconUrl": "https://raw.githubusercontent.com/NZ-vora/linkora-hooklab-extension/main/app/src/main/res/drawable-nodpi/linkora_icon.png",
+  "publisher": "NZ-vora",
+  "trust": "community",
   "version": "0.1.0",
   "versionCode": 1,
   "contractVersion": 2,
   "minSdk": 26,
-  "architectures": ["arm64-v8a"],
-  "capabilities": ["sample.runtime-client"],
-  "dependencies": ["sample.http.execute"],
-  "summary": "Minimal runtime-brokering extension",
-  "description": "Replace this description and every sample identity before submitting a release.",
+  "architectures": ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"],
+  "capabilities": ["http.inspect.capture.v1", "webhook.replay.v1"],
+  "dependencies": ["runtime.http.execute.v1"],
+  "summary": "Capture HTTP requests, inspect webhooks, and replay API calls on Linkora",
+  "description": "Community HTTP capture proxy, webhook sink, and API replay workbench for Linkora. Operates strictly over user-controlled localhost (127.0.0.1) in its own APK sandbox without accessing Linkora Core private files or account tokens.",
   "featured": false,
   "published": false,
   "source": {
-    "repository": "https://github.com/YOUR_ACCOUNT/YOUR_REPOSITORY",
+    "repository": "https://github.com/NZ-vora/linkora-hooklab-extension",
     "license": "MIT"
-  }
+  },
+  "contributors": [
+    {
+      "id": "NZ-vora",
+      "name": "NZ-vora",
+      "profileUrl": "https://github.com/NZ-vora"
+    }
+  ]
 }
-
