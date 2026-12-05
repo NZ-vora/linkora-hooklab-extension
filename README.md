@@ -13,6 +13,15 @@ This sample demonstrates:
 > [!WARNING]
 > Contract v2 is a preview. Linkora can discover this provider today, and runtime interaction has passed the isolated QA POC, but the production extension SDK is not frozen. Expect changes before publishing sensitive or long-lived features.
 
+## Marketplace listing
+
+This repository is a development starter, not the Marketplace catalog. Keep
+your source and releases here, then submit the module manifest to the public
+[Linkora Module Registry](https://github.com/x1n-Q/linkora-module-registry).
+After the registry pull request is approved and merged, Linkora Marketplace
+will list the module as Community without requiring a Linkora Mobile code
+change. The Community warning remains visible to users.
+
 ## Quick start
 
 Requirements: JDK 17 and Android SDK 37.
