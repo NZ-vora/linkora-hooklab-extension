@@ -47,7 +47,7 @@
             </intent-filter>
             <meta-data android:name="top.linkora.provider.ID" android:value="community.nzvora.hooklab" />
             <meta-data android:name="top.linkora.provider.NAME" android:value="HookLab HTTP Inspector" />
-            <meta-data android:name="top.linkora.provider.VERSION" android:value="0.1.0" />
+            <meta-data android:name="top.linkora.provider.VERSION" android:value="0.1.1" />
             <meta-data android:name="top.linkora.provider.PROTOCOL_MIN" android:value="2" />
             <meta-data android:name="top.linkora.provider.PROTOCOL_MAX" android:value="2" />
             <meta-data android:name="top.linkora.provider.PROVIDES" android:value="http.inspect.capture.v1,webhook.replay.v1" />

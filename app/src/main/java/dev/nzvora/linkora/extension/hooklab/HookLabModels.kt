@@ -106,6 +106,8 @@ data class HookLabSnapshot(
     val proxyError: String = "",
     val captureMode: CaptureMode = CaptureMode.FORWARD,
     val redactSecrets: Boolean = true,
+    val requireAuthToken: Boolean = true,
+    val proxyAuthToken: String = "",
     val darkTheme: Boolean = false,
     val totalCaptured: Int = 0,
     val errorCount: Int = 0,
@@ -120,30 +122,218 @@ data class HookLabSnapshot(
 
 object HookLabFormatter {
     const val MAX_STORED_BODY_BYTES = 64 * 1024
+    const val PROXY_AUTH_HEADER = "X-HookLab-Token"
+    const val PROXY_AUTH_QUERY_PARAM = "token"
+    const val REDACTED_VALUE = "<REDACTED>"
+
     private val sensitiveHeaderNames = setOf(
         "authorization",
         "proxy-authorization",
+        "www-authenticate",
+        "proxy-authenticate",
         "cookie",
         "set-cookie",
         "x-api-key",
+        "api-key",
+        "x-auth-token",
+        "x-hooklab-token",
         "stripe-signature",
         "x-hub-signature-256",
         "x-hub-signature",
         "x-telegram-bot-api-secret-token",
         "x-webhook-secret",
+        "x-signature-ed25519",
     )
+
+    private val sensitiveFieldKeywords = listOf(
+        "password",
+        "passwd",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+        "authorization",
+        "cookie",
+        "signature",
+        "private_key",
+        "privatekey",
+        "credential",
+        "session_id",
+        "sessionid",
+    )
+
+    private val bearerRegex = Regex("(?i)(Bearer|Basic)\\s+[A-Za-z0-9._~+/=-]+")
 
     fun formatTime(timestampMs: Long): String {
         val formatter = SimpleDateFormat("HH:mm:ss", Locale.US)
         return formatter.format(Date(timestampMs))
     }
 
+    fun isSensitiveHeader(name: String): Boolean {
+        val lower = name.trim().lowercase(Locale.US)
+        if (lower in sensitiveHeaderNames) return true
+        return sensitiveFieldKeywords.any { lower.contains(it) }
+    }
+
+    fun isSensitiveField(name: String): Boolean {
+        val lower = name.trim().lowercase(Locale.US)
+        return sensitiveFieldKeywords.any { lower.contains(it) }
+    }
+
+    fun stripProxyAuthFromExchange(exchange: CapturedExchange): CapturedExchange {
+        val cleanedHeaders = LinkedHashMap<String, String>(exchange.requestHeaders.size)
+        exchange.requestHeaders.forEach { (k, v) ->
+            if (!k.equals(PROXY_AUTH_HEADER, ignoreCase = true)) {
+                cleanedHeaders[k] = v
+            }
+        }
+        val cleanedPath = stripQueryParam(exchange.path, PROXY_AUTH_QUERY_PARAM)
+        return exchange.copy(
+            path = cleanedPath,
+            requestHeaders = cleanedHeaders,
+        )
+    }
+
+    fun redactExchange(exchange: CapturedExchange): CapturedExchange {
+        val stripped = stripProxyAuthFromExchange(exchange)
+        return stripped.copy(
+            path = redactPathQuery(stripped.path),
+            requestHeaders = redactHeaders(stripped.requestHeaders),
+            requestBody = redactBodyText(stripped.requestBody),
+            responseHeaders = redactHeaders(stripped.responseHeaders),
+            responseBody = redactBodyText(stripped.responseBody),
+        )
+    }
+
+    fun redactHeaders(headers: Map<String, String>): Map<String, String> {
+        if (headers.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>(headers.size)
+        headers.forEach { (key, value) ->
+            out[key] = if (isSensitiveHeader(key)) REDACTED_VALUE else value
+        }
+        return out
+    }
+
+    fun redactPathQuery(path: String): String {
+        val qIdx = path.indexOf('?')
+        if (qIdx < 0 || qIdx == path.lastIndex) return path
+        val base = path.substring(0, qIdx)
+        val query = path.substring(qIdx + 1)
+        val redacted = query.split('&').joinToString("&") { pair ->
+            val eqIdx = pair.indexOf('=')
+            if (eqIdx <= 0) {
+                pair
+            } else {
+                val key = pair.substring(0, eqIdx)
+                if (isSensitiveField(key)) "$key=$REDACTED_VALUE" else pair
+            }
+        }
+        return "$base?$redacted"
+    }
+
+    fun stripQueryParam(path: String, paramName: String): String {
+        val qIdx = path.indexOf('?')
+        if (qIdx < 0) return path
+        val base = path.substring(0, qIdx)
+        val query = path.substring(qIdx + 1)
+        val kept = query.split('&').filter { part ->
+            if (part.isEmpty()) return@filter false
+            val key = part.substringBefore('=')
+            !key.equals(paramName, ignoreCase = true)
+        }
+        return if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+    }
+
+    fun extractQueryParam(path: String, paramName: String): String? {
+        val qIdx = path.indexOf('?')
+        if (qIdx < 0 || qIdx == path.lastIndex) return null
+        val query = path.substring(qIdx + 1)
+        for (part in query.split('&')) {
+            val eqIdx = part.indexOf('=')
+            if (eqIdx > 0) {
+                val key = part.substring(0, eqIdx)
+                if (key.equals(paramName, ignoreCase = true)) {
+                    return decodePercent(part.substring(eqIdx + 1))
+                }
+            }
+        }
+        return null
+    }
+
+    fun redactBodyText(body: String): String {
+        val trimmed = body.trim()
+        if (trimmed.isEmpty()) return body
+        if (trimmed.startsWith("{")) {
+            runCatching {
+                val obj = JSONObject(trimmed)
+                redactJsonObject(obj)
+                return obj.toString(2)
+            }
+        }
+        if (trimmed.startsWith("[")) {
+            runCatching {
+                val arr = JSONArray(trimmed)
+                redactJsonArray(arr)
+                return arr.toString(2)
+            }
+        }
+        if (!trimmed.contains('\n') && trimmed.contains('=') && !trimmed.startsWith("<")) {
+            val parts = trimmed.split('&')
+            if (parts.any { isSensitiveField(it.substringBefore('=')) }) {
+                return parts.joinToString("&") { part ->
+                    val eqIdx = part.indexOf('=')
+                    if (eqIdx > 0 && isSensitiveField(part.substring(0, eqIdx))) {
+                        "${part.substring(0, eqIdx)}=$REDACTED_VALUE"
+                    } else {
+                        part
+                    }
+                }
+            }
+        }
+        return bearerRegex.replace(body) { match ->
+            "${match.groupValues[1]} $REDACTED_VALUE"
+        }
+    }
+
+    private fun redactJsonObject(obj: JSONObject) {
+        val keys = mutableListOf<String>()
+        val iter = obj.keys()
+        while (iter.hasNext()) keys.add(iter.next())
+        for (key in keys) {
+            val value = obj.opt(key)
+            if (isSensitiveField(key)) {
+                obj.put(key, REDACTED_VALUE)
+            } else if (value is JSONObject) {
+                redactJsonObject(value)
+            } else if (value is JSONArray) {
+                redactJsonArray(value)
+            } else if (value is String) {
+                obj.put(key, bearerRegex.replace(value) { "${it.groupValues[1]} $REDACTED_VALUE" })
+            }
+        }
+    }
+
+    private fun redactJsonArray(arr: JSONArray) {
+        for (i in 0 until arr.length()) {
+            val value = arr.opt(i)
+            when (value) {
+                is JSONObject -> redactJsonObject(value)
+                is JSONArray -> redactJsonArray(value)
+            }
+        }
+    }
+
+    private fun decodePercent(raw: String): String = try {
+        java.net.URLDecoder.decode(raw, "UTF-8")
+    } catch (_: Exception) {
+        raw
+    }
+
     fun maskHeaders(headers: Map<String, String>, redact: Boolean): String {
         if (headers.isEmpty()) return "(no headers)"
         return headers.entries.joinToString("\n") { (key, value) ->
-            val shown = if (redact && key.lowercase(Locale.US) in sensitiveHeaderNames) {
-                val prefix = value.take(6)
-                "$prefix••••••••"
+            val shown = if (redact && isSensitiveHeader(key)) {
+                if (value == REDACTED_VALUE) REDACTED_VALUE else "${value.take(6)}••••••••"
             } else {
                 value
             }
@@ -197,8 +387,8 @@ object HookLabFormatter {
         val parts = mutableListOf("curl -X ${exchange.method} ${shellQuote("$cleanBase$cleanPath")}")
         exchange.requestHeaders.forEach { (k, v) ->
             if (k.equals("Host", ignoreCase = true) || k.equals("Content-Length", ignoreCase = true)) return@forEach
-            val value = if (redact && k.lowercase(Locale.US) in sensitiveHeaderNames) {
-                "<REDACTED>"
+            val value = if (redact && isSensitiveHeader(k)) {
+                REDACTED_VALUE
             } else {
                 v
             }

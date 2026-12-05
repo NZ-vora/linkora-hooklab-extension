@@ -60,6 +60,7 @@ class HookLabActivity : Activity() {
     private var builderBody = "{\n  \"event\": \"order.paid\",\n  \"orderId\": \"ORD-9042\",\n  \"amount\": 2499\n}"
     private var lastReplayResult: ReplayResult? = null
     private var replayInFlight = false
+    private var selfTestInFlight = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val storeListener: () -> Unit = {
@@ -378,28 +379,70 @@ class HookLabActivity : Activity() {
             })
 
             addView(kit.spacer(10))
-            val hookUrl = "http://127.0.0.1:${snap.proxyPort}/_hook/test"
+            val displayedHookUrl = if (snap.requireAuthToken) {
+                "http://127.0.0.1:${snap.proxyPort}/_hook/test?token=••••••"
+            } else {
+                "http://127.0.0.1:${snap.proxyPort}/_hook/test"
+            }
+            val copyableHookUrl = if (snap.requireAuthToken) {
+                "http://127.0.0.1:${snap.proxyPort}/_hook/test?token=${snap.proxyAuthToken}"
+            } else {
+                "http://127.0.0.1:${snap.proxyPort}/_hook/test"
+            }
             addView(kit.row().apply {
                 background = kit.roundedBox(p.cardAlt, p.border, radiusDp = 12)
                 setPadding(kit.dp(10), kit.dp(8), kit.dp(10), kit.dp(8))
-                addView(kit.singleLine(kit.label(hookUrl, p.fg, sizeSp = 12f, mono = true)).apply {
+                addView(kit.singleLine(kit.label(displayedHookUrl, p.fg, sizeSp = 12f, mono = true)).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
                 addView(kit.hSpacer(8))
                 addView(kit.button("Copy", p.primary, p.primarySoft, radiusDp = 8) {
-                    copyText("Webhook URL", hookUrl)
+                    copyText("Webhook URL", copyableHookUrl)
                 }.apply { setPadding(kit.dp(10), kit.dp(6), kit.dp(10), kit.dp(6)) })
             })
 
-            addView(kit.spacer(10))
-            addView(kit.button("Send Local Test Webhook to Proxy", p.primaryFg, p.primary) {
-                sendSelfTestWebhook(snap)
-            }.apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                )
+            addView(kit.spacer(8))
+            addView(kit.row().apply {
+                background = kit.roundedBox(p.cardAlt, p.border, radiusDp = 12)
+                setPadding(kit.dp(10), kit.dp(8), kit.dp(10), kit.dp(8))
+                val tokenCol = LinearLayout(this@HookLabActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(kit.label("Proxy Token (${HookLabFormatter.PROXY_AUTH_HEADER})", p.fg, sizeSp = 12f, bold = true))
+                    val preview = if (snap.requireAuthToken) {
+                        "${snap.proxyAuthToken.take(6)}•••••• (required on 127.0.0.1)"
+                    } else {
+                        "Disabled — any local app on device can call proxy"
+                    }
+                    addView(kit.singleLine(kit.label(preview, if (snap.requireAuthToken) p.muted else p.warn, sizeSp = 12f)))
+                }
+                addView(tokenCol)
+                addView(kit.hSpacer(6))
+                addView(kit.button("Copy", p.fg, p.card, strokeColor = p.border, radiusDp = 8) {
+                    copyText("Proxy Token", snap.proxyAuthToken)
+                }.apply { setPadding(kit.dp(9), kit.dp(6), kit.dp(9), kit.dp(6)) })
+                addView(kit.hSpacer(6))
+                addView(kit.button("Rotate", p.fg, p.card, strokeColor = p.border, radiusDp = 8) {
+                    HookLabStore.rotateAuthToken(this@HookLabActivity)
+                    toast("Rotated proxy auth token")
+                }.apply { setPadding(kit.dp(9), kit.dp(6), kit.dp(9), kit.dp(6)) })
             })
+
+            addView(kit.spacer(10))
+            addView(
+                kit.button(
+                    text = if (selfTestInFlight) "Starting proxy & testing..." else "Send Local Test Webhook to Proxy",
+                    fg = p.primaryFg,
+                    bg = p.primary,
+                ) {
+                    if (!selfTestInFlight) sendSelfTestWebhook(snap)
+                }.apply {
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    )
+                },
+            )
         }
         bodyContainer.addView(proxyCard)
 
@@ -449,29 +492,62 @@ class HookLabActivity : Activity() {
         }
         bodyContainer.addView(recentCard)
 
-        // 5. Privacy Redaction Card
-        val redactCard = kit.card(p).apply {
+        // 5. Security Controls Card (On-Disk Redaction + Localhost Auth)
+        val securityCard = kit.card(p).apply {
             addView(kit.row().apply {
                 val col = LinearLayout(this@HookLabActivity).apply {
                     orientation = LinearLayout.VERTICAL
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                    addView(kit.label("Mask Auth & Webhook Secrets", p.fg, sizeSp = 13f, bold = true))
-                    addView(kit.label("Hides Bearer tokens, cookies, and HMAC signatures", p.muted, sizeSp = 12f))
+                    addView(kit.label("Redact Secrets Before Storage", p.fg, sizeSp = 13f, bold = true))
+                    addView(
+                        kit.label(
+                            "Scrubs Authorization, cookies, signatures & token fields before saving to disk",
+                            p.muted,
+                            sizeSp = 12f,
+                        ),
+                    )
                 }
                 addView(col)
                 addView(
                     kit.button(
                         text = if (snap.redactSecrets) "ON" else "OFF",
-                        fg = if (snap.redactSecrets) p.success else p.muted,
-                        bg = if (snap.redactSecrets) p.successBg else p.cardAlt,
+                        fg = if (snap.redactSecrets) p.success else p.warn,
+                        bg = if (snap.redactSecrets) p.successBg else p.warnBg,
                         radiusDp = 999,
                     ) {
                         HookLabStore.setRedactSecrets(this@HookLabActivity, !snap.redactSecrets)
                     },
                 )
             })
+
+            addView(kit.spacer(12))
+            addView(kit.row().apply {
+                val col = LinearLayout(this@HookLabActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    addView(kit.label("Require Proxy Auth Token", p.fg, sizeSp = 13f, bold = true))
+                    addView(
+                        kit.label(
+                            "Rejects unauthenticated local apps on 127.0.0.1 with 401 Unauthorized",
+                            p.muted,
+                            sizeSp = 12f,
+                        ),
+                    )
+                }
+                addView(col)
+                addView(
+                    kit.button(
+                        text = if (snap.requireAuthToken) "ON" else "OFF",
+                        fg = if (snap.requireAuthToken) p.success else p.warn,
+                        bg = if (snap.requireAuthToken) p.successBg else p.warnBg,
+                        radiusDp = 999,
+                    ) {
+                        HookLabStore.setRequireAuthToken(this@HookLabActivity, !snap.requireAuthToken)
+                    },
+                )
+            })
         }
-        bodyContainer.addView(redactCard)
+        bodyContainer.addView(securityCard)
     }
 
     private fun statCard(p: HookLabPalette, value: String, caption: String, valueColor: Int): LinearLayout =
@@ -711,7 +787,7 @@ class HookLabActivity : Activity() {
                 addView(kit.label("HEADERS", p.muted, sizeSp = 12f, bold = true).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                addView(kit.label(if (snap.redactSecrets) "Secrets masked" else "Raw", p.muted, sizeSp = 12f))
+                addView(kit.label(if (snap.redactSecrets) "Redacted on disk" else "Raw", p.muted, sizeSp = 12f))
             })
             addView(kit.spacer(6))
             addView(
@@ -867,11 +943,7 @@ class HookLabActivity : Activity() {
         }
     }
 
-    private fun toggleProxy(snap: HookLabSnapshot) {
-        if (snap.proxyRunning) {
-            ProxyCaptureService.sendAction(this, ProxyCaptureService.ACTION_STOP)
-            return
-        }
+    private fun startProxyService() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -880,51 +952,89 @@ class HookLabActivity : Activity() {
         ProxyCaptureService.sendAction(this, ProxyCaptureService.ACTION_START)
     }
 
+    private fun toggleProxy(snap: HookLabSnapshot) {
+        if (snap.proxyRunning) {
+            ProxyCaptureService.sendAction(this, ProxyCaptureService.ACTION_STOP)
+            return
+        }
+        startProxyService()
+    }
+
     private fun sendSelfTestWebhook(snap: HookLabSnapshot) {
-        if (!snap.proxyRunning) {
-            ProxyCaptureService.sendAction(this, ProxyCaptureService.ACTION_START)
+        selfTestInFlight = true
+        renderScreen()
+        val startedInitially = snap.proxyRunning
+        if (!startedInitially) {
+            startProxyService()
         }
         thread(name = "hooklab-selftest", isDaemon = true) {
-            if (!snap.proxyRunning) Thread.sleep(250)
-            val current = HookLabStore.snapshot(this)
+            val current = if (startedInitially) {
+                HookLabStore.snapshot(this)
+            } else {
+                HookLabStore.awaitProxyStarted(this, timeoutMs = 5_000L)
+            }
+            if (!current.proxyRunning) {
+                mainHandler.post {
+                    selfTestInFlight = false
+                    renderScreen()
+                    toast(current.proxyError.ifBlank { "Proxy did not confirm startup within 5s" })
+                }
+                return@thread
+            }
+
             val payload = JSONObject().apply {
                 put("event", "hooklab.selftest")
                 put("project", current.projectName.ifBlank { "standalone" })
                 put("timestampMs", System.currentTimeMillis())
             }.toString(2)
+            val headers = linkedMapOf(
+                "Content-Type" to "application/json",
+                "X-Webhook-Secret" to "demo_secret_token_1234",
+            )
+            if (current.requireAuthToken && current.proxyAuthToken.isNotBlank()) {
+                headers[HookLabFormatter.PROXY_AUTH_HEADER] = current.proxyAuthToken
+            }
             val res = HttpReplayClient.execute(
                 baseUrl = "http://127.0.0.1:${current.proxyPort}",
                 request = ReplayRequest(
                     method = "POST",
                     path = "/_hook/test",
-                    headers = mapOf(
-                        "Content-Type" to "application/json",
-                        "X-Webhook-Secret" to "demo_secret_token_1234",
-                    ),
+                    headers = headers,
                     body = payload,
                 ),
             )
             mainHandler.post {
+                selfTestInFlight = false
+                renderScreen()
                 toast("Webhook test sent -> HTTP ${res.statusCode}")
             }
         }
     }
 
     private fun executeReplay(targetBase: String) {
-        val headers = try {
+        val parsedHeaders = try {
             HookLabFormatter.parseHeadersJson(builderHeadersJson)
         } catch (e: Exception) {
             toast("Invalid headers JSON: ${e.message}")
             return
         }
+        val snapBefore = HookLabStore.snapshot(this)
+        val wireHeaders = LinkedHashMap<String, String>(parsedHeaders)
+        val targetsProxy = targetBase == "http://127.0.0.1:${snapBefore.proxyPort}"
+        if (targetsProxy && snapBefore.requireAuthToken && snapBefore.proxyAuthToken.isNotBlank() &&
+            wireHeaders.keys.none { it.equals(HookLabFormatter.PROXY_AUTH_HEADER, ignoreCase = true) }
+        ) {
+            wireHeaders[HookLabFormatter.PROXY_AUTH_HEADER] = snapBefore.proxyAuthToken
+        }
+
         replayInFlight = true
-        val p = HookLabPalette.forDarkMode(HookLabStore.snapshot(this).darkTheme)
-        renderBody(HookLabStore.snapshot(this), p)
+        val p = HookLabPalette.forDarkMode(snapBefore.darkTheme)
+        renderBody(snapBefore, p)
 
         val req = ReplayRequest(
             method = builderMethod,
             path = builderPath.ifBlank { "/" },
-            headers = headers,
+            headers = wireHeaders,
             body = builderBody,
         )
         thread(name = "hooklab-replay", isDaemon = true) {
@@ -939,7 +1049,7 @@ class HookLabActivity : Activity() {
                 statusCode = result.statusCode,
                 latencyMs = result.latencyMs,
                 modeLabel = "Replay -> $targetBase",
-                requestHeaders = req.headers,
+                requestHeaders = parsedHeaders,
                 requestBody = req.body,
                 responseHeaders = result.headers,
                 responseBody = result.body,

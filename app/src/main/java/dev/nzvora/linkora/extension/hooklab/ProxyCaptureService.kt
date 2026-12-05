@@ -53,6 +53,10 @@ class ProxyCaptureService : Service() {
                 listenPort = requestedPort,
                 targetPortProvider = { HookLabStore.snapshot(this).localPort },
                 modeProvider = { HookLabStore.snapshot(this).captureMode },
+                authTokenProvider = {
+                    val s = HookLabStore.snapshot(this)
+                    if (s.requireAuthToken) s.proxyAuthToken else null
+                },
                 idGenerator = { HookLabStore.nextCaptureId(this) },
                 onCaptured = { exchange ->
                     HookLabStore.recordCapture(this, exchange)

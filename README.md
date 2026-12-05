@@ -11,11 +11,16 @@ A community Linkora Contract v2 extension by **NZ-vora** that provides a **local
   - Requires: `runtime.http.execute.v1`
   - Explicit UI entry point: `dev.nzvora.linkora.extension.hooklab.OPEN`
 - **Local Capture Proxy (`ProxyCaptureService`):** User-started foreground service binding `127.0.0.1:8890` (configurable `8890`/`8891`/`8892`) forwarding traffic to the Linkora project's `localPort`, or capturing directly in **Webhook Sink** mode (`/_hook/*` -> `202 Accepted`).
-- **Inspector & Secret Masking:** Pretty-prints JSON bodies (64 KiB preview cap, 200-entry ring buffer), masks sensitive headers (`Authorization`, `Cookie`, `Stripe-Signature`, etc.) by default, and exports `cURL` commands.
+- **On-Disk Secret Redaction:** By default (`Redact Secrets Before Storage = ON`), sensitive headers (`Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, webhook signatures), sensitive JSON/form fields, and query tokens are scrubbed **before** writing `hooklab_captures.json`.
+- **Inspector & Export:** Pretty-prints JSON bodies (64 KiB preview cap, 200-entry ring buffer) and exports shell-escaped `cURL` commands.
 - **API Replay Workbench:** Edit method, path, headers JSON, and request body, then replay straight to `127.0.0.1:<localPort>`.
-- **Security Boundaries:**
-  - Caller UID, package, and host signing certificate checks via `LinkoraHostVerifier` on every AIDL transaction.
-  - Network security config blocks cleartext traffic to external hosts while permitting `127.0.0.1`/`localhost` loopback inspection.
+
+## Security & Trust Boundaries
+
+- **AIDL Host Verification:** [`LinkoraHostVerifier`](app/src/main/java/dev/nzvora/linkora/extension/hooklab/LinkoraHostVerifier.kt) checks caller UID, package, and host signing certificate (`linkora_host_signer_sha256` in release builds) on every `ILinkoraExtension` Binder call.
+- **Localhost Proxy Trust Boundary & Per-Install Token:** Android's loopback interface (`127.0.0.1`) is shared across apps on the device and is not covered by Binder UID/signer checks. To prevent arbitrary local apps from injecting captures or triggering requests against the active Linkora project, HookLab generates a per-install random token (`X-HookLab-Token` header or `?token=` query parameter) and **enforces it by default (`Require Proxy Auth Token = ON`)**, rejecting unauthenticated requests with `401 Unauthorized`. You can copy, rotate, or explicitly disable this token inside HookLab if a local client cannot attach it.
+- **Bounded Body Handling:** Requests exceeding `256 KiB` (`Content-Length` or `Transfer-Encoding: chunked`) are rejected immediately with `413 Payload Too Large` before reading the payload, preventing worker pool starvation.
+- **Cleartext Policy:** Network security config blocks cleartext traffic to external hosts while permitting `127.0.0.1`/`localhost` loopback inspection.
 
 ## Build & Test
 

@@ -12,12 +12,16 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+
+class PayloadTooLargeException(message: String) : IOException(message)
+
+class MalformedHttpException(message: String) : IOException(message)
 
 data class ParsedHttpRequest(
     val method: String,
@@ -25,7 +29,6 @@ data class ParsedHttpRequest(
     val version: String,
     val headers: Map<String, String>,
     val body: ByteArray,
-    val bodyTruncated: Boolean,
 )
 
 data class ParsedHttpResponse(
@@ -33,13 +36,13 @@ data class ParsedHttpResponse(
     val reasonPhrase: String,
     val headers: Map<String, String>,
     val body: ByteArray,
-    val bodyTruncated: Boolean,
 )
 
 object HttpWireCodec {
     const val MAX_FORWARD_BODY_BYTES = 256 * 1024
     private const val MAX_HEADER_LINE_BYTES = 16 * 1024
     private const val MAX_HEADER_COUNT = 128
+    private const val MAX_CHUNKS = 1024
 
     private val hopByHopHeaders = setOf(
         "connection",
@@ -57,19 +60,24 @@ object HttpWireCodec {
         val requestLine = readAsciiLine(buffered) ?: return null
         if (requestLine.isEmpty()) return null
         val parts = requestLine.split(' ')
-        if (parts.size < 2) throw IOException("Malformed HTTP request line")
+        if (parts.size < 2) throw MalformedHttpException("Malformed HTTP request line")
         val method = parts[0].trim().uppercase(Locale.US)
         val rawTarget = parts[1].trim()
         val version = parts.getOrNull(2)?.trim().takeUnless { it.isNullOrEmpty() } ?: "HTTP/1.1"
         val headers = readHeaders(buffered)
-        val bodyResult = readBody(buffered, headers, method == "GET" || method == "HEAD", maxBodyBytes)
+        val body = readBody(
+            input = buffered,
+            headers = headers,
+            skipWithoutLength = method == "GET" || method == "HEAD",
+            maxBodyBytes = maxBodyBytes,
+            readUntilEofAllowed = false,
+        )
         return ParsedHttpRequest(
             method = method,
             path = normalizeTarget(rawTarget),
             version = version,
             headers = headers,
-            body = bodyResult.first,
-            bodyTruncated = bodyResult.second,
+            body = body,
         )
     }
 
@@ -81,21 +89,26 @@ object HttpWireCodec {
         val buffered = input as? BufferedInputStream ?: BufferedInputStream(input)
         val statusLine = readAsciiLine(buffered) ?: throw IOException("Empty HTTP response from upstream")
         val parts = statusLine.split(' ', limit = 3)
-        val statusCode = parts.getOrNull(1)?.toIntOrNull() ?: throw IOException("Malformed status line")
+        val statusCode = parts.getOrNull(1)?.toIntOrNull() ?: throw MalformedHttpException("Malformed status line")
         val reason = parts.getOrNull(2)?.trim().orEmpty().ifEmpty { defaultReason(statusCode) }
         val headers = readHeaders(buffered)
         val noBody = headOnly || statusCode in 100..199 || statusCode == 204 || statusCode == 304
-        val bodyResult = if (noBody) {
-            ByteArray(0) to false
+        val body = if (noBody) {
+            ByteArray(0)
         } else {
-            readBody(buffered, headers, readUntilEofAllowed = true, maxBodyBytes = maxBodyBytes)
+            readBody(
+                input = buffered,
+                headers = headers,
+                skipWithoutLength = false,
+                maxBodyBytes = maxBodyBytes,
+                readUntilEofAllowed = true,
+            )
         }
         return ParsedHttpResponse(
             statusCode = statusCode,
             reasonPhrase = reason,
             headers = headers,
-            body = bodyResult.first,
-            bodyTruncated = bodyResult.second,
+            body = body,
         )
     }
 
@@ -105,11 +118,18 @@ object HttpWireCodec {
         targetPort: Int,
     ) {
         val sb = StringBuilder()
-        sb.append(request.method).append(' ').append(request.path).append(" HTTP/1.1\r\n")
+        val cleanPath = HookLabFormatter.stripQueryParam(request.path, HookLabFormatter.PROXY_AUTH_QUERY_PARAM)
+        sb.append(request.method).append(' ').append(cleanPath).append(" HTTP/1.1\r\n")
         sb.append("Host: 127.0.0.1:").append(targetPort).append("\r\n")
         request.headers.forEach { (key, value) ->
             val lower = key.lowercase(Locale.US)
-            if (lower == "host" || lower == "content-length" || lower in hopByHopHeaders) return@forEach
+            if (lower == "host" ||
+                lower == "content-length" ||
+                lower == HookLabFormatter.PROXY_AUTH_HEADER.lowercase(Locale.US) ||
+                lower in hopByHopHeaders
+            ) {
+                return@forEach
+            }
             sb.append(key).append(": ").append(value).append("\r\n")
         }
         sb.append("X-Forwarded-By: HookLab\r\n")
@@ -156,6 +176,9 @@ object HttpWireCodec {
         return (if (truncated) "$text\n... [truncated]" else text) to truncated
     }
 
+    fun headerValue(headers: Map<String, String>, name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
     fun defaultReason(code: Int): String = when (code) {
         200 -> "OK"
         201 -> "Created"
@@ -169,6 +192,7 @@ object HttpWireCodec {
         403 -> "Forbidden"
         404 -> "Not Found"
         405 -> "Method Not Allowed"
+        413 -> "Payload Too Large"
         422 -> "Unprocessable Entity"
         500 -> "Internal Server Error"
         502 -> "Bad Gateway"
@@ -212,91 +236,102 @@ object HttpWireCodec {
     private fun readBody(
         input: BufferedInputStream,
         headers: Map<String, String>,
-        skipWithoutLength: Boolean = false,
+        skipWithoutLength: Boolean,
         maxBodyBytes: Int,
-        readUntilEofAllowed: Boolean = false,
-    ): Pair<ByteArray, Boolean> {
+        readUntilEofAllowed: Boolean,
+    ): ByteArray {
         val transferEncoding = headerValue(headers, "Transfer-Encoding")?.lowercase(Locale.US).orEmpty()
         if ("chunked" in transferEncoding) {
             return readChunkedBody(input, maxBodyBytes)
         }
-        val contentLength = headerValue(headers, "Content-Length")?.toIntOrNull()
-        if (contentLength != null) {
-            if (contentLength <= 0) return ByteArray(0) to false
-            return readFixedBytes(input, contentLength, maxBodyBytes)
+        val rawLength = headerValue(headers, "Content-Length")
+        if (rawLength != null) {
+            val contentLength = rawLength.trim().toLongOrNull()
+            if (contentLength == null || contentLength < 0L) {
+                throw MalformedHttpException("Invalid Content-Length header")
+            }
+            if (contentLength > maxBodyBytes.toLong()) {
+                throw PayloadTooLargeException(
+                    "Declared Content-Length ($contentLength bytes) exceeds $maxBodyBytes byte limit",
+                )
+            }
+            if (contentLength == 0L) return ByteArray(0)
+            return readFixedBytes(input, contentLength.toInt())
         }
         if (skipWithoutLength || !readUntilEofAllowed) {
-            return ByteArray(0) to false
+            return ByteArray(0)
         }
         return readUntilEof(input, maxBodyBytes)
     }
 
-    private fun readFixedBytes(input: BufferedInputStream, total: Int, maxBodyBytes: Int): Pair<ByteArray, Boolean> {
-        val cap = minOf(total, maxBodyBytes)
-        val out = ByteArrayOutputStream(cap)
+    private fun readFixedBytes(input: BufferedInputStream, total: Int): ByteArray {
+        val out = ByteArrayOutputStream(total)
         val buf = ByteArray(4096)
         var remaining = total
         while (remaining > 0) {
             val read = input.read(buf, 0, minOf(buf.size, remaining))
-            if (read == -1) break
-            val canKeep = maxBodyBytes - out.size()
-            if (canKeep > 0) {
-                out.write(buf, 0, minOf(read, canKeep))
+            if (read == -1) {
+                throw MalformedHttpException("Unexpected EOF before Content-Length satisfied")
             }
+            out.write(buf, 0, read)
             remaining -= read
         }
-        return out.toByteArray() to (total > maxBodyBytes)
+        return out.toByteArray()
     }
 
-    private fun readChunkedBody(input: BufferedInputStream, maxBodyBytes: Int): Pair<ByteArray, Boolean> {
+    private fun readChunkedBody(input: BufferedInputStream, maxBodyBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
-        var truncated = false
+        var chunkCount = 0
         while (true) {
-            val sizeLine = readAsciiLine(input) ?: break
+            if (++chunkCount > MAX_CHUNKS) {
+                throw PayloadTooLargeException("Chunk count exceeded maximum ($MAX_CHUNKS)")
+            }
+            val sizeLine = readAsciiLine(input) ?: throw MalformedHttpException("Unexpected EOF in chunked stream")
             val sizeHex = sizeLine.substringBefore(';').trim()
-            val chunkSize = sizeHex.toIntOrNull(16) ?: throw IOException("Malformed chunk size: $sizeHex")
-            if (chunkSize == 0) {
+            val chunkSize = sizeHex.toLongOrNull(16)
+            if (chunkSize == null || chunkSize < 0L) {
+                throw MalformedHttpException("Malformed chunk size: $sizeHex")
+            }
+            if (chunkSize == 0L) {
                 while (true) {
                     val trailer = readAsciiLine(input) ?: break
                     if (trailer.isEmpty()) break
                 }
                 break
             }
-            var remaining = chunkSize
+            val remainingBudget = maxBodyBytes.toLong() - out.size().toLong()
+            if (chunkSize > remainingBudget) {
+                throw PayloadTooLargeException(
+                    "Declared chunk size ($chunkSize bytes) exceeds remaining $maxBodyBytes byte limit",
+                )
+            }
+            var remaining = chunkSize.toInt()
             val buf = ByteArray(4096)
             while (remaining > 0) {
                 val read = input.read(buf, 0, minOf(buf.size, remaining))
-                if (read == -1) throw IOException("Unexpected EOF inside chunk")
-                val canKeep = maxBodyBytes - out.size()
-                if (canKeep > 0) {
-                    out.write(buf, 0, minOf(read, canKeep))
-                }
-                if (read > canKeep) truncated = true
+                if (read == -1) throw MalformedHttpException("Unexpected EOF inside chunk")
+                out.write(buf, 0, read)
                 remaining -= read
             }
-            readAsciiLine(input)
+            val crlf = readAsciiLine(input) ?: throw MalformedHttpException("Missing chunk terminator")
+            if (crlf.isNotEmpty()) throw MalformedHttpException("Malformed chunk terminator")
         }
-        return out.toByteArray() to truncated
+        return out.toByteArray()
     }
 
-    private fun readUntilEof(input: BufferedInputStream, maxBodyBytes: Int): Pair<ByteArray, Boolean> {
+    private fun readUntilEof(input: BufferedInputStream, maxBodyBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(4096)
-        var truncated = false
         while (true) {
             val read = input.read(buf)
             if (read == -1) break
-            val canKeep = maxBodyBytes - out.size()
-            if (canKeep > 0) {
-                out.write(buf, 0, minOf(read, canKeep))
+            if (out.size() + read > maxBodyBytes) {
+                throw PayloadTooLargeException("Stream body exceeded $maxBodyBytes byte limit")
             }
-            if (read > canKeep) truncated = true
+            out.write(buf, 0, read)
         }
-        return out.toByteArray() to truncated
+        return out.toByteArray()
     }
-
-    private fun headerValue(headers: Map<String, String>, name: String): String? =
-        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
 
     private fun readAsciiLine(input: BufferedInputStream): String? {
         val out = ByteArrayOutputStream()
@@ -306,7 +341,7 @@ object HttpWireCodec {
             if (b == '\n'.code) break
             if (b != '\r'.code) {
                 if (out.size() >= MAX_HEADER_LINE_BYTES) {
-                    throw IOException("HTTP line exceeded maximum length")
+                    throw MalformedHttpException("HTTP line exceeded maximum length")
                 }
                 out.write(b)
             }
@@ -320,6 +355,7 @@ class LocalProxyServer(
     private val listenPort: Int,
     private val targetPortProvider: () -> Int,
     private val modeProvider: () -> CaptureMode,
+    private val authTokenProvider: () -> String?,
     private val idGenerator: () -> Long,
     private val onCaptured: (CapturedExchange) -> Unit,
 ) {
@@ -371,42 +407,60 @@ class LocalProxyServer(
             val startedMs = System.currentTimeMillis()
             val req = try {
                 HttpWireCodec.readRequest(socket.getInputStream()) ?: return
+            } catch (e: PayloadTooLargeException) {
+                writeJsonError(
+                    socket.getOutputStream(),
+                    413,
+                    "Payload Too Large",
+                    "payload_too_large",
+                    e.message ?: "Request body exceeded limit",
+                )
+                return
             } catch (e: Exception) {
-                val errBody = JSONObject().apply {
-                    put("error", "bad_request")
-                    put("message", e.message ?: "Malformed HTTP request")
-                }.toString(2).toByteArray(StandardCharsets.UTF_8)
-                runCatching {
-                    HttpWireCodec.writeResponse(
-                        socket.getOutputStream(),
-                        400,
-                        "Bad Request",
-                        mapOf("Content-Type" to "application/json; charset=utf-8"),
-                        errBody,
-                    )
-                }
+                writeJsonError(
+                    socket.getOutputStream(),
+                    400,
+                    "Bad Request",
+                    "bad_request",
+                    e.message ?: "Malformed HTTP request",
+                )
+                return
+            }
+
+            val expectedToken = authTokenProvider()?.takeIf { it.isNotEmpty() }
+            if (expectedToken != null && !isAuthorized(req, expectedToken)) {
+                writeJsonError(
+                    socket.getOutputStream(),
+                    401,
+                    "Unauthorized",
+                    "unauthorized",
+                    "Missing or invalid ${HookLabFormatter.PROXY_AUTH_HEADER} header or ?${HookLabFormatter.PROXY_AUTH_QUERY_PARAM}= query token.",
+                )
                 return
             }
 
             val captureId = idGenerator()
             val mode = modeProvider()
             val targetPort = targetPortProvider()
-            val isSink = mode == CaptureMode.SINK || req.path == "/_hook" || req.path.startsWith("/_hook/") || req.path.startsWith("/_hook?")
+            val cleanPath = HookLabFormatter.stripQueryParam(req.path, HookLabFormatter.PROXY_AUTH_QUERY_PARAM)
+            val isSink = mode == CaptureMode.SINK ||
+                cleanPath == "/_hook" ||
+                cleanPath.startsWith("/_hook/") ||
+                cleanPath.startsWith("/_hook?")
 
-            val (resStatus, resReason, resHeaders, resBytes, resTruncated, modeLabel) = if (isSink) {
+            val (resStatus, resReason, resHeaders, resBytes, modeLabel) = if (isSink) {
                 val jsonBytes = JSONObject().apply {
                     put("ok", true)
                     put("captured", true)
                     put("id", captureId)
                     put("method", req.method)
-                    put("path", req.path)
+                    put("path", cleanPath)
                 }.toString(2).toByteArray(StandardCharsets.UTF_8)
                 ResponseTuple(
                     202,
                     "Accepted",
                     linkedMapOf("Content-Type" to "application/json; charset=utf-8", "X-HookLab-Sink" to "captured"),
                     jsonBytes,
-                    false,
                     "Sink (Capture Only)",
                 )
             } else if (targetPort !in 1..65535) {
@@ -419,7 +473,6 @@ class LocalProxyServer(
                     "Service Unavailable",
                     linkedMapOf("Content-Type" to "application/json; charset=utf-8"),
                     jsonBytes,
-                    false,
                     "Unbound (:0)",
                 )
             } else {
@@ -434,22 +487,53 @@ class LocalProxyServer(
             val (reqBodyText, reqTrunc) = HttpWireCodec.decodeTextPreview(req.body)
             val (resBodyText, resBodyTrunc) = HttpWireCodec.decodeTextPreview(resBytes)
 
-            onCaptured(
-                CapturedExchange(
-                    id = captureId,
-                    timestampMs = startedMs,
-                    timeLabel = HookLabFormatter.formatTime(startedMs),
-                    method = req.method,
-                    path = req.path,
-                    statusCode = resStatus,
-                    latencyMs = latency,
-                    modeLabel = modeLabel,
-                    requestHeaders = req.headers,
-                    requestBody = reqBodyText,
-                    responseHeaders = resHeaders,
-                    responseBody = resBodyText,
-                    truncated = req.bodyTruncated || reqTrunc || resTruncated || resBodyTrunc,
-                ),
+            val rawExchange = CapturedExchange(
+                id = captureId,
+                timestampMs = startedMs,
+                timeLabel = HookLabFormatter.formatTime(startedMs),
+                method = req.method,
+                path = cleanPath,
+                statusCode = resStatus,
+                latencyMs = latency,
+                modeLabel = modeLabel,
+                requestHeaders = req.headers,
+                requestBody = reqBodyText,
+                responseHeaders = resHeaders,
+                responseBody = resBodyText,
+                truncated = reqTrunc || resBodyTrunc,
+            )
+            onCaptured(HookLabFormatter.stripProxyAuthFromExchange(rawExchange))
+        }
+    }
+
+    private fun isAuthorized(req: ParsedHttpRequest, expectedToken: String): Boolean {
+        val headerToken = HttpWireCodec.headerValue(req.headers, HookLabFormatter.PROXY_AUTH_HEADER)?.trim()
+        val queryToken = HookLabFormatter.extractQueryParam(req.path, HookLabFormatter.PROXY_AUTH_QUERY_PARAM)?.trim()
+        val candidate = headerToken?.takeIf { it.isNotEmpty() } ?: queryToken ?: return false
+        return MessageDigest.isEqual(
+            expectedToken.toByteArray(StandardCharsets.UTF_8),
+            candidate.toByteArray(StandardCharsets.UTF_8),
+        )
+    }
+
+    private fun writeJsonError(
+        output: OutputStream,
+        status: Int,
+        reason: String,
+        errorCode: String,
+        message: String,
+    ) {
+        val body = JSONObject().apply {
+            put("error", errorCode)
+            put("message", message)
+        }.toString(2).toByteArray(StandardCharsets.UTF_8)
+        runCatching {
+            HttpWireCodec.writeResponse(
+                output,
+                status,
+                reason,
+                mapOf("Content-Type" to "application/json; charset=utf-8"),
+                body,
             )
         }
     }
@@ -465,7 +549,6 @@ class LocalProxyServer(
                     parsed.reasonPhrase,
                     parsed.headers,
                     parsed.body,
-                    parsed.bodyTruncated,
                     "Forward -> :$targetPort",
                 )
             }
@@ -480,7 +563,6 @@ class LocalProxyServer(
                 "Bad Gateway",
                 linkedMapOf("Content-Type" to "application/json; charset=utf-8"),
                 errBytes,
-                false,
                 "Forward Failed -> :$targetPort",
             )
         }
@@ -491,7 +573,6 @@ class LocalProxyServer(
         val reason: String,
         val headers: Map<String, String>,
         val body: ByteArray,
-        val truncated: Boolean,
         val modeLabel: String,
     )
 }

@@ -34,6 +34,7 @@ class HookLabExtensionService : Service() {
                     "proxy.status" to if (snap.proxyRunning) "running" else "stopped",
                     "proxy.listenUrl" to "http://127.0.0.1:${snap.proxyPort}/",
                     "proxy.mode" to snap.captureMode.wireValue,
+                    "proxy.authRequired" to snap.requireAuthToken.toString(),
                     "capture.count" to snap.totalCaptured.toString(),
                 ),
             )
@@ -57,6 +58,7 @@ class HookLabExtensionService : Service() {
                     "proxy.status" to if (snap.proxyRunning) "running" else "stopped",
                     "proxy.listenUrl" to "http://127.0.0.1:${snap.proxyPort}/",
                     "proxy.mode" to snap.captureMode.wireValue,
+                    "proxy.authRequired" to snap.requireAuthToken.toString(),
                     "capture.count" to snap.totalCaptured.toString(),
                 ),
             )
@@ -90,7 +92,7 @@ class HookLabExtensionService : Service() {
         val descriptorFields = linkedMapOf(
             "id" to "community.nzvora.hooklab",
             "name" to "HookLab HTTP Inspector",
-            "version" to "0.1.0",
+            "version" to "0.1.1",
             "protocol.min" to "2",
             "protocol.max" to "2",
             "provides" to "http.inspect.capture.v1,webhook.replay.v1",
